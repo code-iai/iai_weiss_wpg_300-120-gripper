@@ -42,9 +42,17 @@ GriplinkNode::GriplinkNode() : rclcpp::Node( "griplink_node" )
 
 	declare_parameter<std::string>( "ip", "192.168.1.40" );
 	declare_parameter<uint16_t>( "port", 10001 );
+	declare_parameter<std::string>( "joint_name", "gripper" );
+	// Fixed mapping values (no parameters)
+	// raw values from the device typically range ~0..120000
+	raw_min_ = 0u;
+	raw_max_ = 120000u;
+	pos_min_ = 0.0;
+	pos_max_ = 0.06;
 
 	get_parameter( "ip", ip );
 	get_parameter( "port", port );
+	get_parameter( "joint_name", joint_name_ );
 
 	// Create a griplink object
 
@@ -63,6 +71,13 @@ GriplinkNode::GriplinkNode() : rclcpp::Node( "griplink_node" )
 		10ms, 
 		std::bind( &GriplinkNode::update_device_states, this ), 
 		callback_group_ 
+	);
+
+	value_publisher_ = this->create_publisher<JointState>( "joint_states", 10 );
+	value_timer_ = create_wall_timer(
+		10ms,
+		std::bind( &GriplinkNode::publish_value_topic, this ),
+		callback_group_
 	);
 
 	// Create services
@@ -431,6 +446,87 @@ void GriplinkNode::update_device_states()
 	device_states_publisher_->publish( message );
 }	
 
+/**
+ * @brief Read all values from all indices for all devices and publish as a JointState topic.
+ *
+ * For each connected device port and publishes them
+ * as JointState messages with values as positions and velocity/effort set to 0.
+ * The published topic is 'device_values'.
+ */
+
+void GriplinkNode::publish_value_topic()
+{
+	JointState message;
+	std::string response;
+	StatusCode status;
+
+	// Set the timestamp
+	message.header.stamp = this->now();
+
+	// Iterate over all possible device ports known (respecting max_number_of_devices_)
+	for ( uint16_t port = 0; port < max_number_of_devices_; ++port )
+	{
+		// Skip devices that were initialized as not connected
+		if ( device_states_[port] == DeviceState::DS_NOT_CONNECTED )
+		{
+			continue;
+		}
+
+		uint32_t val = 0;
+		status = griplink_->value( response, port, 0 );
+
+		if ( status == StatusCode::E_SUCCESS )
+		{
+			try {
+				val = static_cast<uint32_t>( std::stoul( response ) );
+			} catch ( const std::exception & ) {
+				val = 0;
+			}
+			// Add joint name with namespace prefix
+			message.name.push_back( joint_name_ );
+			// Map raw device value (e.g. 0..120000) to requested joint position range (pos_min_..pos_max_)
+			uint32_t rmin = raw_min_;
+			uint32_t rmax = raw_max_;
+			// Ensure rmin <= rmax
+			if ( rmin > rmax )
+			{
+				uint32_t tmp = rmin;
+				rmin = rmax;
+				rmax = tmp;
+			}
+
+			uint32_t v = val;
+			if ( v < rmin ) v = rmin;
+			if ( v > rmax ) v = rmax;
+
+			double mapped_pos = 0.0;
+			if ( rmax != rmin )
+			{
+				double ratio = static_cast<double>( rmax - v ) / static_cast<double>( rmax - rmin );
+				mapped_pos = pos_min_ + ( pos_max_ - pos_min_ ) * ratio;
+			}
+			else
+			{
+				// Fallback: use midpoint
+				mapped_pos = 0.5 * ( pos_min_ + pos_max_ );
+			}
+
+			message.position.push_back( mapped_pos );
+			message.velocity.push_back( 0.0 );
+			message.effort.push_back( 0.0 );
+		}
+		else
+		{
+			// On other error, add joint with 0 position and continue trying remaining indices
+			message.name.push_back( joint_name_ );
+			message.position.push_back( 0.0 );
+			message.velocity.push_back( 0.0 );
+			message.effort.push_back( 0.0 );
+		}
+	}
+
+	value_publisher_->publish( message );
+}
 
 // ------------------------------------------------------------------------------------------------------------
 

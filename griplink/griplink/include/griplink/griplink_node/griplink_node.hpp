@@ -34,6 +34,8 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 
+#include <sensor_msgs/msg/joint_state.hpp>
+
 #include "griplink/griplink_node/griplink.hpp"
 #include "griplink/griplink_node/common.hpp"
 
@@ -93,6 +95,7 @@ class GriplinkNode : public rclcpp::Node
   protected:
 
 	using DeviceStates = griplink_interfaces::msg::DeviceStates;
+	using JointState = sensor_msgs::msg::JointState;
 
 	using Id = griplink_interfaces::srv::Id;
 	using Protocol = griplink_interfaces::srv::Protocol;
@@ -126,6 +129,7 @@ class GriplinkNode : public rclcpp::Node
 	using Waitval = griplink_interfaces::srv::Waitval;
 	using Devstate = griplink_interfaces::srv::Devstate;
 	using Value = griplink_interfaces::srv::Value;
+
 	using Gripcfgget = griplink_interfaces::srv::Gripcfgget;
 	using Gripcfgset = griplink_interfaces::srv::Gripcfgset;
 
@@ -142,11 +146,22 @@ class GriplinkNode : public rclcpp::Node
 
 	std::array<DeviceState, 32> device_states_;
 	uint16_t max_number_of_devices_;
+	std::string joint_name_;
+
+	// Raw value range coming from device (e.g. 0..120000)
+	uint32_t raw_min_;
+	uint32_t raw_max_;
+
+	// Mapped joint position range (meters) (e.g. 0.0..0.06)
+	double pos_min_;
+	double pos_max_;
 	rclcpp::TimerBase::SharedPtr device_states_timer_;
 	
 	rclcpp::CallbackGroup::SharedPtr callback_group_;
 
 	rclcpp::Publisher<DeviceStates>::SharedPtr device_states_publisher_;
+	rclcpp::Publisher<JointState>::SharedPtr value_publisher_;
+	rclcpp::TimerBase::SharedPtr value_timer_;
 
 	rclcpp::Service<Id>::SharedPtr id_srv_;
 	rclcpp::Service<Protocol>::SharedPtr protocol_srv_;
@@ -190,6 +205,8 @@ class GriplinkNode : public rclcpp::Node
 
 	void initialize_device_states();
 	void update_device_states();
+
+	void publish_value_topic();
 
 	void id( Id::Request::SharedPtr req, Id::Response::SharedPtr res );
 	void protocol( Protocol::Request::SharedPtr req, Protocol::Response::SharedPtr res );
